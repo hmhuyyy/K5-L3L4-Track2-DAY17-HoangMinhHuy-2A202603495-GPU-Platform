@@ -1,6 +1,6 @@
 """Section 1 · the pipeline you optimise.
 
-Tag: workers8 — increase NUM_WORKERS from 4 to 8 on top of channels_last.
+Tag: workers0 — set NUM_WORKERS=0 on top of channels_last after moving preprocessing to GPU.
 """
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from lab.common import DATA
 IMAGE_SIZE = 64          # the camera crop size used at the sorting station
 BATCH_SIZE = 64
 INFER_BATCH = 256
-NUM_WORKERS = 8
+NUM_WORKERS = 0
 MEAN, STD = (0.491, 0.482, 0.447), (0.247, 0.243, 0.262)
 
 _NORM_CACHE: dict[tuple[str, torch.dtype], tuple[torch.Tensor, torch.Tensor]] = {}
