@@ -1,6 +1,6 @@
 """Section 1 · the pipeline you optimise.
 
-Tag: no_sync — defer per-step loss.item() GPU sync to epoch end on top of workers0.
+Tag: compile — add torch.compile(model) for inference on top of no_sync.
 """
 from __future__ import annotations
 
@@ -84,7 +84,8 @@ def train_one_epoch(model, opt, loader, device) -> list[float]:
 
 
 def prepare_for_inference(model, device):
-    return model.to(device=device, memory_format=torch.channels_last).eval()
+    m = model.to(device=device, memory_format=torch.channels_last).eval()
+    return torch.compile(m) if device.type == 'cuda' else m
 
 
 @torch.no_grad()
