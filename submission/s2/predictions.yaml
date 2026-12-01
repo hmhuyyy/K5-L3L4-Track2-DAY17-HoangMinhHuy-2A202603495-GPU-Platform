@@ -1,0 +1,8 @@
+# Section 2 · write this BEFORE `python run.py s2 matrix`. The run records when this file was saved.
+# check local suggests a worker count. Choose n_workers below before you predict.
+# matrix uses this count; an explicit --n must match it. Do not edit after measuring.
+# A number and one sentence of why. Wrong predictions cost nothing; missing reasoning does.
+n_workers: 8
+w1_route_cost:   {threads: 0.8, processes: 3.0, async: 0.9, why: "Threads: Python GIL hạn chế thực thi bytecode song song; nhiều thread có thể không nhanh hơn tuần tự. Processes: Mỗi process có Python interpreter riêng, tận dụng nhiều CPU core; tuy nhiên có overhead khởi tạo process. Async: Coroutine không làm CPU-bound function chạy song song; hàm đồng bộ vẫn chiếm event loop."}
+w2_checksum:     {threads: 3.0, processes: 3.0, async: 0.9, why: "Threads: hashlib thực hiện hashing bằng C và giải phóng GIL khi xử lý buffer lớn; nhiều thread có thể làm việc đồng thời. Processes: Có thể tận dụng nhiều core độc lập nhưng tốn chi phí khởi tạo process và cạnh tranh băng thông bộ nhớ. Async: Hashing là công việc tính toán đồng bộ, không phải IO bất đồng bộ; coroutine không tự tạo ra tính song song."}
+w3_remote_call:  {threads: 7.0, processes: 6.0, async: 7.0, why: "Threads: Nhiều thread có thể chờ các yêu cầu mạng đồng thời thay vì chờ tuần tự. Processes: Nhiều process cũng có thể thực hiện các yêu cầu IO đồng thời nhưng overhead khởi tạo lớn hơn. Async: Non-blocking IO cho phép nhiều request chờ phản hồi cùng lúc với overhead thấp hơn."}
