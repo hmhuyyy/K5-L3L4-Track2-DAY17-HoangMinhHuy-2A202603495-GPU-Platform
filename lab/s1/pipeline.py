@@ -1,6 +1,6 @@
 """Section 1 · the pipeline you optimise.
 
-Tag: amp_fp16 — add FP16 mixed precision (autocast + GradScaler) on top of gpu_preproc.
+Tag: channels_last — add NHWC channels_last memory format on top of amp_fp16.
 """
 from __future__ import annotations
 
@@ -65,12 +65,13 @@ def infer_loader():
 
 
 def train_one_epoch(model, opt, loader, device) -> list[float]:
+    model.to(memory_format=torch.channels_last)
     model.train()
     use_amp = device.type == "cuda"
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
     losses = []
     for step, (x, y) in enumerate(loader):
-        x = _preprocess_on_device(x.to(device))
+        x = _preprocess_on_device(x.to(device)).to(memory_format=torch.channels_last)
         y = y.to(device)
         opt.zero_grad()
         with torch.amp.autocast("cuda", dtype=torch.float16, enabled=use_amp):
@@ -85,11 +86,11 @@ def train_one_epoch(model, opt, loader, device) -> list[float]:
 
 
 def prepare_for_inference(model, device):
-    return model.to(device).eval()
+    return model.to(device=device, memory_format=torch.channels_last).eval()
 
 
 @torch.no_grad()
 def infer_step(model, x):
-    x = _preprocess_on_device(x)
+    x = _preprocess_on_device(x).to(memory_format=torch.channels_last)
     with torch.amp.autocast("cuda", dtype=torch.float16, enabled=(x.device.type == "cuda")):
         return model(x)
