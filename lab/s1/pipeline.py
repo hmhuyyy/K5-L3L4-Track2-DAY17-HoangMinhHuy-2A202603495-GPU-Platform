@@ -1,6 +1,6 @@
 """Section 1 · the pipeline you optimise.
 
-Tag: workers0 — set NUM_WORKERS=0 on top of channels_last after moving preprocessing to GPU.
+Tag: no_sync — defer per-step loss.item() GPU sync to epoch end on top of workers0.
 """
 from __future__ import annotations
 
@@ -69,20 +69,18 @@ def train_one_epoch(model, opt, loader, device) -> list[float]:
     model.train()
     use_amp = device.type == "cuda"
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
-    losses = []
-    for step, (x, y) in enumerate(loader):
+    loss_tensors = []
+    for x, y in loader:
         x = _preprocess_on_device(x.to(device)).to(memory_format=torch.channels_last)
         y = y.to(device)
-        opt.zero_grad()
+        opt.zero_grad(set_to_none=True)
         with torch.amp.autocast("cuda", dtype=torch.float16, enabled=use_amp):
             loss = F.cross_entropy(model(x), y)
         scaler.scale(loss).backward()
         scaler.step(opt)
         scaler.update()
-        losses.append(loss.item())
-        if step % 100 == 0:
-            print(f"  step {step:4d}  loss {np.mean(losses[-100:]):.3f}")
-    return losses
+        loss_tensors.append(loss.detach())
+    return [float(v) for v in torch.stack(loss_tensors).cpu().tolist()]
 
 
 def prepare_for_inference(model, device):
