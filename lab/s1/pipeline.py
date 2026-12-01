@@ -1,17 +1,6 @@
 """Section 1 · the pipeline you optimise.
 
-This file trains ResNet-18 for one epoch on 10k parcel-sized images and then
-serves batched predictions. It is correct, and it is slow ON PURPOSE in
-several places. Do not guess which: profile first (`python run.py s1 profile`),
-name the bottleneck, change ONE thing, re-measure (`python run.py s1 bench --tag ...`).
-
-Contract with the frozen benchmark (lab/s1/bench.py) — keep these names:
-    build_model() -> nn.Module
-    make_optimizer(model) -> torch.optim.Optimizer
-    train_loader() / infer_loader() -> iterable of (x, y)   x: uint8 or float, any layout
-    train_one_epoch(model, opt, loader, device) -> list[float]  (per-step losses)
-    prepare_for_inference(model, device) -> nn.Module
-    infer_step(model, x_on_device) -> logits   (x already moved by the bench)
+Tag: gpu_preproc — transfer uint8 32x32 tensors and perform resize + normalization on GPU.
 """
 from __future__ import annotations
 
@@ -19,8 +8,6 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 import torchvision
-import torchvision.transforms as T
-from PIL import Image
 
 from lab.common import DATA
 
@@ -30,19 +17,33 @@ INFER_BATCH = 256
 NUM_WORKERS = 4
 MEAN, STD = (0.491, 0.482, 0.447), (0.247, 0.243, 0.262)
 
+_NORM_CACHE: dict[tuple[str, torch.dtype], tuple[torch.Tensor, torch.Tensor]] = {}
+
+
+def _preprocess_on_device(x: torch.Tensor) -> torch.Tensor:
+    if x.dtype == torch.uint8:
+        x = x.permute(0, 3, 1, 2).float().div_(255.0)
+    if x.shape[-2:] != (IMAGE_SIZE, IMAGE_SIZE):
+        x = F.interpolate(x, size=(IMAGE_SIZE, IMAGE_SIZE), mode="bilinear", align_corners=False)
+    key = (str(x.device), x.dtype)
+    if key not in _NORM_CACHE:
+        mean = torch.tensor(MEAN, device=x.device, dtype=x.dtype).view(1, 3, 1, 1)
+        std = torch.tensor(STD, device=x.device, dtype=x.dtype).view(1, 3, 1, 1)
+        _NORM_CACHE[key] = (mean, std)
+    mean, std = _NORM_CACHE[key]
+    return x.sub_(mean).div_(std)
+
 
 class ParcelImages(torch.utils.data.Dataset):
     def __init__(self, split: str):
         d = np.load(DATA / "cifar10k.npz")
         self.x, self.y = d[f"x_{split}"], d[f"y_{split}"]
-        self.tf = T.Compose([T.ToTensor(), T.Normalize(MEAN, STD)])
 
     def __len__(self):
         return len(self.y)
 
     def __getitem__(self, i):
-        img = Image.fromarray(self.x[i]).resize((IMAGE_SIZE, IMAGE_SIZE), Image.BILINEAR)
-        return self.tf(img), int(self.y[i])
+        return torch.from_numpy(self.x[i]), int(self.y[i])
 
 
 def build_model() -> torch.nn.Module:
@@ -67,7 +68,8 @@ def train_one_epoch(model, opt, loader, device) -> list[float]:
     model.train()
     losses = []
     for step, (x, y) in enumerate(loader):
-        x, y = x.to(device), y.to(device)
+        x = _preprocess_on_device(x.to(device))
+        y = y.to(device)
         loss = F.cross_entropy(model(x), y)
         opt.zero_grad()
         loss.backward()
@@ -84,4 +86,4 @@ def prepare_for_inference(model, device):
 
 @torch.no_grad()
 def infer_step(model, x):
-    return model(x)
+    return model(_preprocess_on_device(x))
