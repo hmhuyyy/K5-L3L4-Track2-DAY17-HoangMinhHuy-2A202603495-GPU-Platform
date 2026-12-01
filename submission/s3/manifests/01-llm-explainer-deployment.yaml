@@ -1,0 +1,98 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llm-explainer
+  namespace: prod-vmec05
+  labels:
+    app: llm-explainer
+    tier: gpu-llm
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: llm-explainer
+  template:
+    metadata:
+      labels:
+        app: llm-explainer
+        tier: gpu-llm
+    spec:
+      terminationGracePeriodSeconds: 60
+      nodeSelector:
+        cloud.google.com/gke-accelerator: nvidia-l4
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai:v0.7.3
+          args:
+            - "--model=Qwen/Qwen2.5-7B-Instruct-FP8"
+            - "--quantization=fp8"
+            - "--max-model-len=4096"
+            - "--gpu-memory-utilization=0.90"
+            - "--port=8000"
+          ports:
+            - name: http
+              containerPort: 8000
+          resources:
+            requests:
+              cpu: "4"
+              memory: "16Gi"
+              nvidia.com/gpu: 1
+            limits:
+              cpu: "4"
+              memory: "24Gi"
+              nvidia.com/gpu: 1
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 20
+            periodSeconds: 5
+            failureThreshold: 24
+          readinessProbe:
+            # vLLM /health returns HTTP 200 only after model weights are loaded
+            # into GPU VRAM and the engine warmup/CUDA graph capture has completed.
+            httpGet:
+              path: /health
+              port: 8000
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          volumeMounts:
+            - name: model-cache
+              mountPath: /root/.cache/huggingface
+      volumes:
+        - name: model-cache
+          hostPath:
+            path: /mnt/disks/nvme-models
+            type: DirectoryOrCreate
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: llm-explainer
+  namespace: prod-vmec05
+spec:
+  selector:
+    app: llm-explainer
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8000
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: llm-explainer-pdb
+  namespace: prod-vmec05
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app: llm-explainer

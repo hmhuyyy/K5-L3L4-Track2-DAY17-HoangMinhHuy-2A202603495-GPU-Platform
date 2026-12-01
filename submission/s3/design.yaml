@@ -1,0 +1,98 @@
+# Section 3 · VMEC-05 AI Lab-Result Explanation Agent (100x Scale Design)
+app:
+  name: "VMEC-05 — AI Agent Giải Thích Kết Quả Xét Nghiệm Cho Bệnh Nhân"
+  one_line: "Bệnh nhân và phòng khám tải ảnh hoặc PDF phiếu xét nghiệm (đã ẩn danh PII) để nhận bản giải thích các chỉ số sinh hóa bằng tiếng Việt dễ hiểu kèm cảnh báo bất thường và câu hỏi gợi ý trao đổi với bác sĩ."
+
+load:
+  peak_rps: 20.0
+  peak_to_avg: 5.0
+  slo_p95_ms: 6000
+  assumption_why: "Giả định thiết kế (không dùng dữ liệu bệnh nhân thật): mở rộng 100x từ quy mô thử nghiệm 1 phòng khám (0.2 peak RPS, ~3,456 phiếu/ngày) lên mạng lưới 100 phòng khám/bệnh viện (20 peak RPS = 1,200 phiếu/phút vào giờ cao điểm trả kết quả 09:00-11:00 và 14:00-16:00; trung bình 4.0 RPS = 345,600 phiếu/ngày; peak-to-avg = 5.0). SLO p95 = 6,000 ms phù hợp trải nghiệm đọc bản giải thích đầy đủ kèm cơ chế streaming/polling."
+
+tiers:
+  - name: "api-gateway"
+    kind: "Deployment"
+    bound: "io"
+    load_share: 1.0
+    per_replica_rps: 25.0
+    target_util: 0.7
+    replicas_peak: 2
+    replicas_min: 2
+    latency_s: 0.12
+    in_flight: 2.4
+    cold_start_s: 4.0
+    scale_signal: "concurrency"
+    gpu: {type: "none", per_replica: 0, sharing: "none"}
+
+  - name: "lab-parser-worker"
+    kind: "Deployment"
+    bound: "cpu"
+    load_share: 1.0
+    per_replica_rps: 8.0
+    target_util: 0.7
+    replicas_peak: 4
+    replicas_min: 2
+    latency_s: 0.35
+    in_flight: 7.0
+    cold_start_s: 6.0
+    scale_signal: "queue_depth"
+    gpu: {type: "none", per_replica: 0, sharing: "none"}
+
+  - name: "vision-ocr-classifier"
+    kind: "InferenceService"
+    bound: "gpu"
+    load_share: 0.7
+    per_replica_rps: 12.0
+    target_util: 0.7
+    replicas_peak: 2
+    replicas_min: 1
+    latency_s: 0.35
+    in_flight: 4.9
+    cold_start_s: 16.91
+    scale_signal: "queue_depth"
+    gpu: {type: "NVIDIA L4", per_replica: 1, sharing: "dedicated"}
+
+  - name: "llm-explainer"
+    kind: "InferenceService"
+    bound: "gpu"
+    load_share: 1.0
+    per_replica_rps: 3.5
+    target_util: 0.7
+    replicas_peak: 9
+    replicas_min: 2
+    latency_s: 3.2
+    in_flight: 64.0
+    cold_start_s: 35.0
+    scale_signal: "queue_depth"
+    gpu: {type: "NVIDIA L4", per_replica: 1, sharing: "dedicated"}
+
+evidence:
+  from_s1:
+    X_gpu_img_s: 49946.35
+    T_cold_s: 16.91
+  from_s2:
+    queue_policy_p95_wait_s: 3.0
+    cpu_policy_p95_wait_s: 97.0
+
+cost:
+  gpu_hour_usd: 0.80
+  gpu_hours_per_day_min: 72.0
+  gpu_hours_per_day_peak: 264.0
+  usd_per_1k_requests: 0.32
+
+failure_modes:
+  - what: "Ảnh phiếu xét nghiệm chụp mờ, chói hoặc lệch góc khiến OCR đọc sai dấu thập phân (ví dụ Glucose 5.8 mmol/L thành 58 mmol/L), dẫn tới cảnh báo sai cho bệnh nhân."
+    detect: "ocr_token_confidence_p10 < 0.85 hoặc physiological_range_violation_rate > 1% (chỉ số vượt ngưỡng sinh lý bất khả thi) và unit_parse_failure_rate > 2%."
+    respond: "Chặn luồng sinh giải thích LLM tự động, trả cảnh báo yêu cầu bệnh nhân chụp lại ảnh rõ nét hoặc xác nhận thủ công các dòng có confidence thấp; đẩy mẫu lỗi (đã ẩn danh) về hàng đợi cải thiện OCR."
+
+  - what: "Bão trả kết quả xét nghiệm buổi sáng (09:00) tăng đột biến gấp 3x peak kèm cold start 35s của llm-explainer làm đầy KV cache vLLM và kéo hàng đợi vượt SLO 6s."
+    detect: "vllm_gpu_cache_usage_perc > 0.90, vllm_num_requests_waiting > 50, và queue_wait_p95_s > 4.0s liên tục 15s."
+    respond: "KEDA kích hoạt scale-up sớm theo độ sâu hàng đợi (áp dụng nguyên lý policy_queue từ S2), bật graceful degradation rút gọn max_tokens từ 512 xuống 256, trả bảng phân loại chỉ số bất thường ngay trong <1s và đẩy phần giải thích chi tiết sang chế độ thông báo bất đồng bộ."
+
+  - what: "LLM ảo giác y khoa (đưa ra chẩn đoán bệnh hoặc gợi ý liều thuốc) hoặc trích dẫn lệch con số chỉ số so với JSON đã trích xuất từ phiếu xét nghiệm."
+    detect: "numeric_fidelity_mismatch_rate > 0% (post-check so khớp số trong văn bản đầu ra với JSON đầu vào) hoặc medical_policy_guardrail_block_rate > 0.5%."
+    respond: "Tự động chặn phản hồi vi phạm, rơi về mẫu giải thích an toàn theo quy tắc y khoa đã phê duyệt (rule-based template) kèm khuyến nghị trao đổi trực tiếp với bác sĩ và cảnh báo nhóm vận hành khóa/rollback phiên bản prompt hoặc model."
+
+  - what: "Pod GPU mới khởi động nhận lưu lượng trước khi nạp xong trọng số 7B/compile (readiness sớm) hoặc gặp lỗi OOM/CUDA khi batch dài đột biến."
+    detect: "inference_5xx_during_rollout > 0, pod_startup_duration_p95_s > 60s, hoặc container_oom_events > 0."
+    respond: "Cổng hóa bằng startupProbe + readinessProbe (/ready chỉ trả HTTP 200 sau khi load weights và chạy xong 1 warmup pass), duy trì PodDisruptionBudget minAvailable=2, giới hạn max_model_len=4096 trong vLLM và cache weights trên NVMe cục bộ của node."

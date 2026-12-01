@@ -1,0 +1,63 @@
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: llm-explainer-queue-scaler
+  namespace: prod-vmec05
+spec:
+  scaleTargetRef:
+    name: llm-explainer
+  pollingInterval: 5
+  cooldownPeriod: 180
+  minReplicaCount: 2
+  maxReplicaCount: 9
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 0
+          policies:
+            - type: Pods
+              value: 3
+              periodSeconds: 15
+        scaleDown:
+          stabilizationWindowSeconds: 180
+          policies:
+            - type: Pods
+              value: 1
+              periodSeconds: 60
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus-operated.monitoring.svc:9090
+        query: sum(vllm:num_requests_waiting{namespace="prod-vmec05",app="llm-explainer"})
+        threshold: "6"
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: vision-ocr-queue-scaler
+  namespace: prod-vmec05
+spec:
+  scaleTargetRef:
+    name: vision-ocr-classifier
+  pollingInterval: 5
+  cooldownPeriod: 120
+  minReplicaCount: 1
+  maxReplicaCount: 2
+  triggers:
+    - type: redis-streams
+      metadata:
+        address: redis.prod-vmec05.svc:6379
+        stream: ocr-queue
+        consumerGroup: vision-ocr-group
+        pendingEntriesCount: "10"
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: prod-vmec05-gpu-quota
+  namespace: prod-vmec05
+spec:
+  hard:
+    requests.nvidia.com/gpu: "12"
+    limits.nvidia.com/gpu: "12"
