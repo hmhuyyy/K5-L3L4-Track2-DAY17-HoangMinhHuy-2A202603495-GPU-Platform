@@ -1,6 +1,6 @@
 """Section 1 · the pipeline you optimise.
 
-Tag: gpu_preproc — transfer uint8 32x32 tensors and perform resize + normalization on GPU.
+Tag: amp_fp16 — add FP16 mixed precision (autocast + GradScaler) on top of gpu_preproc.
 """
 from __future__ import annotations
 
@@ -66,14 +66,18 @@ def infer_loader():
 
 def train_one_epoch(model, opt, loader, device) -> list[float]:
     model.train()
+    use_amp = device.type == "cuda"
+    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
     losses = []
     for step, (x, y) in enumerate(loader):
         x = _preprocess_on_device(x.to(device))
         y = y.to(device)
-        loss = F.cross_entropy(model(x), y)
         opt.zero_grad()
-        loss.backward()
-        opt.step()
+        with torch.amp.autocast("cuda", dtype=torch.float16, enabled=use_amp):
+            loss = F.cross_entropy(model(x), y)
+        scaler.scale(loss).backward()
+        scaler.step(opt)
+        scaler.update()
         losses.append(loss.item())
         if step % 100 == 0:
             print(f"  step {step:4d}  loss {np.mean(losses[-100:]):.3f}")
@@ -86,4 +90,6 @@ def prepare_for_inference(model, device):
 
 @torch.no_grad()
 def infer_step(model, x):
-    return model(_preprocess_on_device(x))
+    x = _preprocess_on_device(x)
+    with torch.amp.autocast("cuda", dtype=torch.float16, enabled=(x.device.type == "cuda")):
+        return model(x)
